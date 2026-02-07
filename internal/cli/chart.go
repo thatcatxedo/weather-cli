@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -451,40 +452,67 @@ func runChartTimeline(lat, lon float64, name, dbPath string, fahrenheit bool, hi
 		histDates[r.Date] = true
 	}
 
-	var combined []storage.DailyWeatherRecord
-	combined = append(combined, history...)
+	var filteredForecast []storage.DailyWeatherRecord
 	for _, r := range forecast {
 		if !histDates[r.Date] {
-			combined = append(combined, r)
+			filteredForecast = append(filteredForecast, r)
 		}
 	}
 
-	if len(combined) == 0 {
+	totalPoints := len(history) + len(filteredForecast)
+	if totalPoints == 0 {
 		color.Yellow("No data to chart.")
 		return nil
 	}
 
-	// Build series and find today's position
-	today := time.Now().Format("2006-01-02")
-	var highs, lows []float64
+	// Build 4 series: history highs/lows and forecast highs/lows
+	// Each series covers the full timeline but uses NaN for the portion it doesn't own,
+	// except at the boundary where they share one overlapping point for continuity.
+	n := totalPoints
+	histHighs := make([]float64, n)
+	histLows := make([]float64, n)
+	fcstHighs := make([]float64, n)
+	fcstLows := make([]float64, n)
 	var labels []string
-	todayIdx := -1 // index of the last history point (separator goes after this)
 
-	for i, r := range combined {
-		highs = append(highs, tempFn(r.TempHigh))
-		lows = append(lows, tempFn(r.TempLow))
-		date, _ := time.Parse("2006-01-02", r.Date)
-		labels = append(labels, date.Format("1/2"))
-
-		if r.Date <= today {
-			todayIdx = i
-		}
+	// Fill with NaN
+	nan := math.NaN()
+	for i := 0; i < n; i++ {
+		histHighs[i] = nan
+		histLows[i] = nan
+		fcstHighs[i] = nan
+		fcstLows[i] = nan
 	}
 
-	// Chart width: at least 40, scale with data
-	width := len(combined) * 2
-	if width < 40 {
-		width = 40
+	// Fill history portion
+	for i, r := range history {
+		histHighs[i] = tempFn(r.TempHigh)
+		histLows[i] = tempFn(r.TempLow)
+		date, _ := time.Parse("2006-01-02", r.Date)
+		labels = append(labels, date.Format("1/2"))
+	}
+
+	boundaryIdx := len(history) - 1 // last history point
+
+	// Fill forecast portion, overlapping at the boundary for a connected line
+	for i, r := range filteredForecast {
+		idx := len(history) + i
+		fcstHighs[idx] = tempFn(r.TempHigh)
+		fcstLows[idx] = tempFn(r.TempLow)
+		date, _ := time.Parse("2006-01-02", r.Date)
+		labels = append(labels, date.Format("1/2"))
+	}
+
+	// Connect the series at the boundary so lines aren't broken
+	if boundaryIdx >= 0 && len(filteredForecast) > 0 {
+		fcstHighs[boundaryIdx] = histHighs[boundaryIdx]
+		fcstLows[boundaryIdx] = histLows[boundaryIdx]
+	}
+
+	// Chart width
+	width := n * 3
+	if width < 50 {
+		width = 50
 	}
 	if width > 120 {
 		width = 120
@@ -492,83 +520,89 @@ func runChartTimeline(lat, lon float64, name, dbPath string, fahrenheit bool, hi
 
 	fmt.Println()
 	color.Cyan("  %s — Temperature Timeline (%s)", loc.Name, unit)
-	color.Cyan("  %d days history + %d days forecast", len(history), len(combined)-len(history))
+	color.Cyan("  ◄ %d days history  │  %d days forecast ►", len(history), len(filteredForecast))
 	fmt.Println()
 
-	// Render the graph
+	// Render with 4 series: history=red/blue, forecast=yellow/cyan
 	graph := asciigraph.PlotMany(
-		[][]float64{highs, lows},
+		[][]float64{histHighs, histLows, fcstHighs, fcstLows},
 		asciigraph.Height(15),
 		asciigraph.Width(width),
-		asciigraph.SeriesColors(asciigraph.Red, asciigraph.Blue),
+		asciigraph.SeriesColors(
+			asciigraph.Red,       // history highs
+			asciigraph.Blue,      // history lows
+			asciigraph.Yellow,    // forecast highs
+			asciigraph.Cyan,      // forecast lows
+		),
 	)
 
-	// Insert a vertical separator at "today"
-	if todayIdx >= 0 && todayIdx < len(combined)-1 {
-		graph = insertSeparator(graph, todayIdx, len(combined), width)
-	}
+	// Post-process: insert vertical separator at today boundary
+	graph = insertVerticalSep(graph, boundaryIdx, n, width)
 
 	fmt.Println(graph)
+	fmt.Println()
 
-	// Build caption manually with today marker
-	fmt.Println()
-	if len(labels) > 0 {
-		captionLine := buildTimelineCaption(labels, todayIdx, width)
-		fmt.Println(captionLine)
+	// Date labels line
+	todayLabel := ""
+	if boundaryIdx >= 0 && boundaryIdx < len(labels) {
+		todayLabel = labels[boundaryIdx]
 	}
+	fmt.Printf("  %-8s", labels[0])
+	pad := width/2 - 4
+	if pad < 1 {
+		pad = 1
+	}
+	fmt.Printf("%s▼ Today (%s)", strings.Repeat(" ", pad), todayLabel)
+	pad2 := width/2 - 12
+	if pad2 < 1 {
+		pad2 = 1
+	}
+	fmt.Printf("%s%8s\n", strings.Repeat(" ", pad2), labels[len(labels)-1])
+
 	fmt.Println()
-	fmt.Printf("  Red=Highs  Blue=Lows  │  ◄ History │ Today │ Forecast ►\n\n")
+	fmt.Printf("  Red=Actual Highs  Blue=Actual Lows  │  Yellow=Forecast Highs  Cyan=Forecast Lows\n\n")
 
 	return nil
 }
 
-// insertSeparator draws a vertical line at the "today" boundary in the rendered graph.
-// todayIdx is the data index of the last historical point.
-// dataLen is the total number of data points. plotWidth is the asciigraph Width parameter.
-func insertSeparator(graph string, todayIdx, dataLen, plotWidth int) string {
+// insertVerticalSep draws a thin vertical line at the boundary between history and forecast.
+func insertVerticalSep(graph string, boundaryIdx, dataLen, plotWidth int) string {
 	lines := strings.Split(graph, "\n")
 	if len(lines) == 0 || dataLen <= 1 {
 		return graph
 	}
 
-	// Figure out the y-axis label width by finding where the plot area starts.
-	// asciigraph format: "  label ┤..." or "  label ┼..."
+	// Find y-axis width by locating ┤ or ┼
 	yAxisWidth := 0
 	for _, line := range lines {
-		for i, ch := range line {
-			if ch == '┤' || ch == '┼' || ch == '┐' {
-				yAxisWidth = i + 1
-				break
+		for _, ch := range line {
+			yAxisWidth++
+			if ch == '┤' || ch == '┼' {
+				goto found
 			}
 		}
-		if yAxisWidth > 0 {
-			break
-		}
+		yAxisWidth = 0
 	}
-
+found:
 	if yAxisWidth == 0 {
 		return graph
 	}
 
-	// The plot area starts at yAxisWidth. Each data point maps to:
-	// column = yAxisWidth + round(index * plotWidth / (dataLen - 1))
-	// We want the separator between todayIdx and todayIdx+1.
-	sepFloat := float64(yAxisWidth) + (float64(todayIdx)+0.5)*float64(plotWidth)/float64(dataLen-1)
-	sepCol := int(sepFloat + 0.5)
+	// Target visible column for the separator
+	sepCol := yAxisWidth + int(float64(boundaryIdx)*float64(plotWidth)/float64(dataLen-1)+0.5)
 
 	var result []string
 	for _, line := range lines {
+		// Walk runes, tracking visible column (skip ANSI escape sequences)
 		runes := []rune(line)
-
-		// Strip ANSI codes to find the true column, then insert in the raw string.
-		// Instead, we'll work with raw bytes and be careful about ANSI sequences.
-		visCol := 0     // visible column (ignoring ANSI escapes)
-		insertAt := -1  // byte position to insert the separator
+		visCol := 0
+		insertAt := -1
 		inEscape := false
 
 		for i, r := range runes {
 			if r == '\033' {
 				inEscape = true
+				continue
 			}
 			if inEscape {
 				if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
@@ -576,7 +610,6 @@ func insertSeparator(graph string, todayIdx, dataLen, plotWidth int) string {
 				}
 				continue
 			}
-
 			if visCol == sepCol {
 				insertAt = i
 				break
@@ -585,56 +618,16 @@ func insertSeparator(graph string, todayIdx, dataLen, plotWidth int) string {
 		}
 
 		if insertAt >= 0 && insertAt < len(runes) {
-			// Replace the character at the separator position with │
-			newRunes := make([]rune, len(runes))
-			copy(newRunes, runes)
-			// Reset any color before the separator, draw it, then restore
-			newRunes[insertAt] = '│'
-			result = append(result, string(newRunes))
+			// Insert reset + gray │ + reset at the position
+			before := string(runes[:insertAt])
+			after := string(runes[insertAt+1:])
+			result = append(result, before+"\033[0m\033[90m│\033[0m"+after)
 		} else {
 			result = append(result, line)
 		}
 	}
 
 	return strings.Join(result, "\n")
-}
-
-// buildTimelineCaption builds a date label line with a "Today" marker aligned to the separator
-func buildTimelineCaption(labels []string, todayIdx, plotWidth int) string {
-	if len(labels) == 0 {
-		return ""
-	}
-
-	// Show first date, today, and last date
-	firstLabel := labels[0]
-	lastLabel := labels[len(labels)-1]
-	todayLabel := "Today"
-
-	// Rough alignment: distribute across the width
-	// The plot area is roughly plotWidth characters wide, plus ~8 for y-axis
-	totalWidth := plotWidth + 8
-
-	// Position of today marker proportionally
-	todayPos := 8 + (todayIdx * plotWidth / (len(labels) - 1))
-	if todayPos < len(firstLabel)+10 {
-		todayPos = len(firstLabel) + 10
-	}
-
-	// Build the line
-	line := "  " + firstLabel
-	padding := todayPos - len(line)
-	if padding < 1 {
-		padding = 1
-	}
-	line += strings.Repeat(" ", padding) + "▼" + todayLabel
-
-	padding2 := totalWidth - len(line) - len(lastLabel)
-	if padding2 < 1 {
-		padding2 = 1
-	}
-	line += strings.Repeat(" ", padding2) + lastLabel
-
-	return line
 }
 
 // buildXLabels creates evenly-spaced x-axis labels for charts

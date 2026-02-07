@@ -1,0 +1,139 @@
+{{template "base" .}}
+
+{{define "content"}}
+<h1>Season Summary</h1>
+
+{{if .Locations}}
+<div class="grid">
+    <div>
+        <label for="location-select">Location:</label>
+        <select id="location-select" onchange="loadSeason()">
+            {{range .Locations}}
+            <option value="{{.ID}}">{{.Name}}</option>
+            {{end}}
+        </select>
+    </div>
+    <div>
+        <label for="season-select">Season:</label>
+        <select id="season-select" onchange="loadSeason()">
+            <option value="2024-2025" selected>2024-2025</option>
+            <option value="2023-2024">2023-2024</option>
+            <option value="2022-2023">2022-2023</option>
+        </select>
+    </div>
+</div>
+
+<div id="loading">
+    <p aria-busy="true">Loading season data...</p>
+</div>
+
+<div id="content">
+    <section id="stats-section">
+        <h2>Season Statistics</h2>
+        <div class="stats-grid" id="stats-grid"></div>
+    </section>
+
+    <section id="extremes-section">
+        <h2>Extremes</h2>
+        <div class="stats-grid" id="extremes-grid"></div>
+    </section>
+
+    <section id="precip-section">
+        <h2>Precipitation</h2>
+        <div class="stats-grid" id="precip-grid"></div>
+    </section>
+</div>
+
+<script>
+const unit = '{{.Unit}}';
+
+async function loadSeason() {
+    const locationId = document.getElementById('location-select').value;
+    const season = document.getElementById('season-select').value;
+    document.getElementById('loading').style.display = 'block';
+
+    try {
+        const response = await fetch(`/api/locations/${locationId}/summary?season=${season}`);
+        const data = await response.json();
+
+        renderStats(data.summary, data.unit);
+    } catch (error) {
+        console.error('Error loading season:', error);
+    } finally {
+        document.getElementById('loading').style.display = 'none';
+    }
+}
+
+function renderStats(summary, unit) {
+    // Main stats
+    document.getElementById('stats-grid').innerHTML = `
+        <article class="stat-card">
+            <div class="stat-value">${summary.TotalDays}</div>
+            <div class="stat-label">Days of Data</div>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value">${Math.round(summary.AvgHigh)}\u00b0${unit}</div>
+            <div class="stat-label">Average High</div>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value">${Math.round(summary.AvgLow)}\u00b0${unit}</div>
+            <div class="stat-label">Average Low</div>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value">${summary.SnowDays}</div>
+            <div class="stat-label">Snow Days</div>
+        </article>
+    `;
+
+    // Extremes
+    document.getElementById('extremes-grid').innerHTML = `
+        <article class="stat-card">
+            <div class="stat-value temp-high">${Math.round(summary.SeasonHigh)}\u00b0${unit}</div>
+            <div class="stat-label">Season High</div>
+            <small>${summary.SeasonHighDate}</small>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value temp-low">${Math.round(summary.SeasonLow)}\u00b0${unit}</div>
+            <div class="stat-label">Season Low</div>
+            <small>${summary.SeasonLowDate}</small>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value">${summary.DaysBelow32F}</div>
+            <div class="stat-label">Days Below 32\u00b0F</div>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value">${summary.DaysBelow0F}</div>
+            <div class="stat-label">Days Below 0\u00b0F</div>
+        </article>
+    `;
+
+    // Precipitation
+    const snowIn = (summary.TotalSnowCM / 2.54).toFixed(1);
+    const maxSnowIn = (summary.MaxSnowCM / 2.54).toFixed(1);
+    const precipIn = (summary.TotalPrecipMM / 25.4).toFixed(1);
+
+    document.getElementById('precip-grid').innerHTML = `
+        <article class="stat-card">
+            <div class="stat-value">${summary.TotalSnowCM.toFixed(1)} cm</div>
+            <div class="stat-label">Total Snow (${snowIn} in)</div>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value">${summary.MaxSnowCM.toFixed(1)} cm</div>
+            <div class="stat-label">Max Single Day (${maxSnowIn} in)</div>
+            <small>${summary.MaxSnowDate}</small>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value">${summary.TotalPrecipMM.toFixed(1)} mm</div>
+            <div class="stat-label">Total Precip (${precipIn} in)</div>
+        </article>
+    `;
+}
+
+document.addEventListener('DOMContentLoaded', loadSeason);
+</script>
+{{else}}
+<article>
+    <p>No locations configured. Add one using the CLI.</p>
+</article>
+{{end}}
+{{end}}

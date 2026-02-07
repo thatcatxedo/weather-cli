@@ -1,0 +1,195 @@
+{{template "base" .}}
+
+{{define "content"}}
+<h1>Weather Dashboard</h1>
+
+{{if .Locations}}
+<label for="location-select">Location:</label>
+<select id="location-select" onchange="loadDashboard()">
+    {{range .Locations}}
+    <option value="{{.ID}}">{{.Name}}</option>
+    {{end}}
+</select>
+
+<div id="loading">
+    <p aria-busy="true">Loading weather data...</p>
+</div>
+
+<div id="content">
+    <section id="forecast-section">
+        <h2>7-Day Forecast</h2>
+        <div id="forecast-cards" class="grid"></div>
+    </section>
+
+    <section id="chart-section">
+        <h2>Temperature Trend</h2>
+        <div class="chart-container">
+            <canvas id="temp-chart"></canvas>
+        </div>
+    </section>
+</div>
+
+<script>
+const unit = '{{.Unit}}';
+let tempChart = null;
+
+function getWeatherIcon(code) {
+    if (code === 0) return '\u2600\ufe0f'; // Clear
+    if (code >= 1 && code <= 3) return '\u26c5'; // Partly cloudy
+    if (code === 45 || code === 48) return '\ud83c\udf2b\ufe0f'; // Fog
+    if (code >= 51 && code <= 57) return '\ud83c\udf27\ufe0f'; // Drizzle
+    if (code >= 61 && code <= 67) return '\ud83c\udf27\ufe0f'; // Rain
+    if (code >= 71 && code <= 77) return '\ud83c\udf28\ufe0f'; // Snow
+    if (code >= 80 && code <= 82) return '\ud83c\udf26\ufe0f'; // Showers
+    if (code >= 85 && code <= 86) return '\ud83c\udf28\ufe0f'; // Snow showers
+    if (code >= 95) return '\u26c8\ufe0f'; // Thunderstorm
+    return '\u2601\ufe0f'; // Default cloudy
+}
+
+async function loadDashboard() {
+    const locationId = document.getElementById('location-select').value;
+    document.getElementById('loading').style.display = 'block';
+
+    try {
+        const response = await fetch(`/api/locations/${locationId}/forecast?days=7`);
+        const data = await response.json();
+
+        renderForecastCards(data.data);
+        renderTempChart(data.data);
+    } catch (error) {
+        console.error('Error loading forecast:', error);
+    } finally {
+        document.getElementById('loading').style.display = 'none';
+    }
+}
+
+function renderForecastCards(records) {
+    const container = document.getElementById('forecast-cards');
+
+    // Group by date (take first record per date)
+    const byDate = {};
+    records.forEach(rec => {
+        if (!byDate[rec.date]) byDate[rec.date] = rec;
+    });
+
+    const dates = Object.keys(byDate).slice(0, 7);
+
+    container.innerHTML = dates.map(date => {
+        const rec = byDate[date];
+        const d = new Date(date + 'T12:00:00');
+        const dayName = d.toLocaleDateString('en-US', { weekday: 'short' });
+        const dateStr = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        const icon = getWeatherIcon(rec.weather_code);
+        const snowClass = rec.snow_cm > 0 ? 'snow-highlight' : '';
+
+        return `
+            <article class="forecast-card ${snowClass}">
+                <strong>${dayName}</strong><br>
+                <small>${dateStr}</small>
+                <div class="weather-icon">${icon}</div>
+                <div>
+                    <span class="temp-high">${Math.round(rec.temp_high)}\u00b0</span> /
+                    <span class="temp-low">${Math.round(rec.temp_low)}\u00b0</span>
+                </div>
+                ${rec.snow_cm > 0 ? `<small>\ud83c\udf28\ufe0f ${rec.snow_cm.toFixed(1)} cm</small>` : ''}
+                ${rec.precip_prob > 0 ? `<small>${rec.precip_prob}%</small>` : ''}
+            </article>
+        `;
+    }).join('');
+}
+
+function renderTempChart(records) {
+    const canvas = document.getElementById('temp-chart');
+
+    // Group by date
+    const byDate = {};
+    records.forEach(rec => {
+        if (!byDate[rec.date]) byDate[rec.date] = rec;
+    });
+
+    const dates = Object.keys(byDate).sort();
+    const labels = dates.map(d => {
+        const date = new Date(d + 'T12:00:00');
+        return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    });
+
+    const highs = dates.map(d => byDate[d].temp_high);
+    const lows = dates.map(d => byDate[d].temp_low);
+    const normalHighs = dates.map(d => byDate[d].normal_high || null);
+    const normalLows = dates.map(d => byDate[d].normal_low || null);
+
+    if (tempChart) {
+        tempChart.destroy();
+    }
+
+    tempChart = new Chart(canvas, {
+        type: 'line',
+        data: {
+            labels: labels,
+            datasets: [
+                {
+                    label: 'High',
+                    data: highs,
+                    borderColor: '#FF6B35',
+                    backgroundColor: 'rgba(255, 107, 53, 0.1)',
+                    tension: 0.3,
+                    fill: false
+                },
+                {
+                    label: 'Low',
+                    data: lows,
+                    borderColor: '#4169E1',
+                    backgroundColor: 'rgba(65, 105, 225, 0.1)',
+                    tension: 0.3,
+                    fill: false
+                },
+                {
+                    label: 'Normal High',
+                    data: normalHighs,
+                    borderColor: 'rgba(255, 107, 53, 0.4)',
+                    borderDash: [5, 5],
+                    tension: 0.3,
+                    fill: false,
+                    pointRadius: 0
+                },
+                {
+                    label: 'Normal Low',
+                    data: normalLows,
+                    borderColor: 'rgba(65, 105, 225, 0.4)',
+                    borderDash: [5, 5],
+                    tension: 0.3,
+                    fill: false,
+                    pointRadius: 0
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: {
+                    position: 'bottom'
+                }
+            },
+            scales: {
+                y: {
+                    title: {
+                        display: true,
+                        text: `Temperature (\u00b0${unit})`
+                    }
+                }
+            }
+        }
+    });
+}
+
+// Load dashboard on page load
+document.addEventListener('DOMContentLoaded', loadDashboard);
+</script>
+{{else}}
+<article>
+    <p>No locations configured. Add one using the CLI:</p>
+    <pre><code>weather locations add "City Name" --lat 40.7128 --lon -74.0060</code></pre>
+</article>
+{{end}}
+{{end}}

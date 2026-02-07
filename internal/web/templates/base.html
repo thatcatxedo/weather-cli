@@ -1,0 +1,119 @@
+{{define "base"}}
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{.Title}} - Weather CLI</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <style>
+        :root {
+            --weather-snow: #87CEEB;
+            --weather-rain: #4A90D9;
+            --weather-warm: #FF6B35;
+            --weather-cold: #4169E1;
+            --departure-warm: #FF6B35;
+            --departure-cold: #4169E1;
+        }
+
+        .weather-icon {
+            font-size: 2rem;
+        }
+
+        .forecast-card {
+            text-align: center;
+            padding: 1rem;
+        }
+
+        .temp-high {
+            color: var(--weather-warm);
+            font-weight: bold;
+        }
+
+        .temp-low {
+            color: var(--weather-cold);
+        }
+
+        .snow-highlight {
+            background-color: rgba(135, 206, 235, 0.2);
+            border-left: 3px solid var(--weather-snow);
+        }
+
+        .departure-positive {
+            color: var(--departure-warm);
+        }
+
+        .departure-negative {
+            color: var(--departure-cold);
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 1rem;
+        }
+
+        .stat-card {
+            text-align: center;
+            padding: 1rem;
+        }
+
+        .stat-value {
+            font-size: 2rem;
+            font-weight: bold;
+        }
+
+        .stat-label {
+            opacity: 0.7;
+        }
+
+        nav ul {
+            margin-bottom: 0;
+        }
+
+        .chart-container {
+            position: relative;
+            height: 300px;
+            margin: 1rem 0;
+        }
+
+        #loading {
+            display: none;
+            text-align: center;
+            padding: 2rem;
+        }
+
+        .htmx-request #loading {
+            display: block;
+        }
+
+        .htmx-request #content {
+            opacity: 0.5;
+        }
+    </style>
+</head>
+<body>
+    <nav class="container">
+        <ul>
+            <li><strong>Weather CLI</strong></li>
+        </ul>
+        <ul>
+            <li><a href="/">Dashboard</a></li>
+            <li><a href="/forecast">Forecast</a></li>
+            <li><a href="/history">History</a></li>
+            <li><a href="/season">Season</a></li>
+        </ul>
+    </nav>
+
+    <main class="container">
+        {{template "content" .}}
+    </main>
+
+    <footer class="container">
+        <small>Weather CLI Dashboard | Data from Open-Meteo & OpenWeatherMap</small>
+    </footer>
+</body>
+</html>
+{{end}}

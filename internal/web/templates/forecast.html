@@ -1,0 +1,268 @@
+{{template "base" .}}
+
+{{define "content"}}
+<h1>Extended Forecast</h1>
+
+{{if .Locations}}
+<label for="location-select">Location:</label>
+<select id="location-select" onchange="loadForecast()">
+    {{range .Locations}}
+    <option value="{{.ID}}">{{.Name}}</option>
+    {{end}}
+</select>
+
+<div id="loading">
+    <p aria-busy="true">Loading forecast data...</p>
+</div>
+
+<div id="content">
+    <section id="chart-section">
+        <h2>16-Day Temperature Trend</h2>
+        <div class="chart-container">
+            <canvas id="temp-chart"></canvas>
+        </div>
+    </section>
+
+    <section id="precip-section">
+        <h2>Precipitation</h2>
+        <div class="chart-container">
+            <canvas id="precip-chart"></canvas>
+        </div>
+    </section>
+
+    <section id="table-section">
+        <h2>Detailed Forecast</h2>
+        <figure>
+            <table id="forecast-table">
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Conditions</th>
+                        <th>High</th>
+                        <th>Low</th>
+                        <th>Departure</th>
+                        <th>Snow</th>
+                        <th>Rain</th>
+                        <th>Prob</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </figure>
+    </section>
+</div>
+
+<script>
+const unit = '{{.Unit}}';
+let tempChart = null;
+let precipChart = null;
+
+function getWeatherIcon(code) {
+    if (code === 0) return '\u2600\ufe0f';
+    if (code >= 1 && code <= 3) return '\u26c5';
+    if (code === 45 || code === 48) return '\ud83c\udf2b\ufe0f';
+    if (code >= 51 && code <= 57) return '\ud83c\udf27\ufe0f';
+    if (code >= 61 && code <= 67) return '\ud83c\udf27\ufe0f';
+    if (code >= 71 && code <= 77) return '\ud83c\udf28\ufe0f';
+    if (code >= 80 && code <= 82) return '\ud83c\udf26\ufe0f';
+    if (code >= 85 && code <= 86) return '\ud83c\udf28\ufe0f';
+    if (code >= 95) return '\u26c8\ufe0f';
+    return '\u2601\ufe0f';
+}
+
+async function loadForecast() {
+    const locationId = document.getElementById('location-select').value;
+    document.getElementById('loading').style.display = 'block';
+
+    try {
+        const response = await fetch(`/api/locations/${locationId}/forecast?days=16`);
+        const data = await response.json();
+
+        renderTable(data.data);
+        renderTempChart(data.data);
+        renderPrecipChart(data.data);
+    } catch (error) {
+        console.error('Error loading forecast:', error);
+    } finally {
+        document.getElementById('loading').style.display = 'none';
+    }
+}
+
+function renderTable(records) {
+    const tbody = document.querySelector('#forecast-table tbody');
+
+    // Group by date
+    const byDate = {};
+    records.forEach(rec => {
+        if (!byDate[rec.date]) byDate[rec.date] = rec;
+    });
+
+    const dates = Object.keys(byDate).sort();
+
+    tbody.innerHTML = dates.map(date => {
+        const rec = byDate[date];
+        const d = new Date(date + 'T12:00:00');
+        const dateStr = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+        const icon = getWeatherIcon(rec.weather_code);
+        const snowClass = rec.snow_cm > 0 ? 'snow-highlight' : '';
+
+        let departureStr = '\u2014';
+        if (rec.departure_high !== undefined && rec.departure_high !== 0) {
+            const sign = rec.departure_high > 0 ? '+' : '';
+            const cls = rec.departure_high > 0 ? 'departure-positive' : 'departure-negative';
+            departureStr = `<span class="${cls}">${sign}${rec.departure_high.toFixed(0)}\u00b0</span>`;
+        }
+
+        return `
+            <tr class="${snowClass}">
+                <td>${dateStr}</td>
+                <td>${icon} ${rec.description || ''}</td>
+                <td class="temp-high">${Math.round(rec.temp_high)}\u00b0${unit}</td>
+                <td class="temp-low">${Math.round(rec.temp_low)}\u00b0${unit}</td>
+                <td>${departureStr}</td>
+                <td>${rec.snow_cm > 0 ? rec.snow_cm.toFixed(1) + ' cm' : '\u2014'}</td>
+                <td>${rec.rain_mm > 0 ? rec.rain_mm.toFixed(1) + ' mm' : '\u2014'}</td>
+                <td>${rec.precip_prob > 0 ? rec.precip_prob + '%' : '\u2014'}</td>
+            </tr>
+        `;
+    }).join('');
+}
+
+function renderTempChart(records) {
+    const canvas = document.getElementById('temp-chart');
+
+    const byDate = {};
+    records.forEach(rec => {
+        if (!byDate[rec.date]) byDate[rec.date] = rec;
+    });
+
+    const dates = Object.keys(byDate).sort();
+    const labels = dates.map(d => {
+        const date = new Date(d + 'T12:00:00');
+        return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    });
+
+    const highs = dates.map(d => byDate[d].temp_high);
+    const lows = dates.map(d => byDate[d].temp_low);
+    const normalHighs = dates.map(d => byDate[d].normal_high || null);
+    const normalLows = dates.map(d => byDate[d].normal_low || null);
+
+    if (tempChart) tempChart.destroy();
+
+    tempChart = new Chart(canvas, {
+        type: 'line',
+        data: {
+            labels: labels,
+            datasets: [
+                {
+                    label: 'High',
+                    data: highs,
+                    borderColor: '#FF6B35',
+                    tension: 0.3,
+                    fill: false
+                },
+                {
+                    label: 'Low',
+                    data: lows,
+                    borderColor: '#4169E1',
+                    tension: 0.3,
+                    fill: false
+                },
+                {
+                    label: 'Normal High',
+                    data: normalHighs,
+                    borderColor: 'rgba(255, 107, 53, 0.4)',
+                    borderDash: [5, 5],
+                    tension: 0.3,
+                    fill: false,
+                    pointRadius: 0
+                },
+                {
+                    label: 'Normal Low',
+                    data: normalLows,
+                    borderColor: 'rgba(65, 105, 225, 0.4)',
+                    borderDash: [5, 5],
+                    tension: 0.3,
+                    fill: false,
+                    pointRadius: 0
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { position: 'bottom' } },
+            scales: {
+                y: { title: { display: true, text: `Temperature (\u00b0${unit})` } }
+            }
+        }
+    });
+}
+
+function renderPrecipChart(records) {
+    const canvas = document.getElementById('precip-chart');
+
+    const byDate = {};
+    records.forEach(rec => {
+        if (!byDate[rec.date]) byDate[rec.date] = rec;
+    });
+
+    const dates = Object.keys(byDate).sort();
+    const labels = dates.map(d => {
+        const date = new Date(d + 'T12:00:00');
+        return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    });
+
+    const snow = dates.map(d => byDate[d].snow_cm);
+    const rain = dates.map(d => byDate[d].rain_mm);
+
+    if (precipChart) precipChart.destroy();
+
+    precipChart = new Chart(canvas, {
+        type: 'bar',
+        data: {
+            labels: labels,
+            datasets: [
+                {
+                    label: 'Snow (cm)',
+                    data: snow,
+                    backgroundColor: '#87CEEB',
+                    yAxisID: 'y'
+                },
+                {
+                    label: 'Rain (mm)',
+                    data: rain,
+                    backgroundColor: '#4A90D9',
+                    yAxisID: 'y1'
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { position: 'bottom' } },
+            scales: {
+                y: {
+                    type: 'linear',
+                    position: 'left',
+                    title: { display: true, text: 'Snow (cm)' }
+                },
+                y1: {
+                    type: 'linear',
+                    position: 'right',
+                    title: { display: true, text: 'Rain (mm)' },
+                    grid: { drawOnChartArea: false }
+                }
+            }
+        }
+    });
+}
+
+document.addEventListener('DOMContentLoaded', loadForecast);
+</script>
+{{else}}
+<article>
+    <p>No locations configured. Add one using the CLI.</p>
+</article>
+{{end}}
+{{end}}

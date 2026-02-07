@@ -1,0 +1,254 @@
+{{template "base" .}}
+
+{{define "content"}}
+<h1>Historical Data</h1>
+
+{{if .Locations}}
+<div class="grid">
+    <div>
+        <label for="location-select">Location:</label>
+        <select id="location-select" onchange="loadHistory()">
+            {{range .Locations}}
+            <option value="{{.ID}}">{{.Name}}</option>
+            {{end}}
+        </select>
+    </div>
+    <div>
+        <label for="days-select">Time Period:</label>
+        <select id="days-select" onchange="loadHistory()">
+            <option value="7">Last 7 days</option>
+            <option value="14">Last 14 days</option>
+            <option value="30" selected>Last 30 days</option>
+            <option value="60">Last 60 days</option>
+            <option value="90">Last 90 days</option>
+        </select>
+    </div>
+</div>
+
+<div id="loading">
+    <p aria-busy="true">Loading historical data...</p>
+</div>
+
+<div id="content">
+    <section id="chart-section">
+        <h2>Temperature History</h2>
+        <div class="chart-container">
+            <canvas id="temp-chart"></canvas>
+        </div>
+    </section>
+
+    <section id="precip-section">
+        <h2>Precipitation History</h2>
+        <div class="chart-container">
+            <canvas id="precip-chart"></canvas>
+        </div>
+    </section>
+
+    <section id="table-section">
+        <h2>Daily Records</h2>
+        <figure>
+            <table id="history-table">
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>High</th>
+                        <th>Low</th>
+                        <th>Snow</th>
+                        <th>Rain</th>
+                        <th>Provider</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </figure>
+    </section>
+</div>
+
+<script>
+const unit = '{{.Unit}}';
+let tempChart = null;
+let precipChart = null;
+
+async function loadHistory() {
+    const locationId = document.getElementById('location-select').value;
+    const days = document.getElementById('days-select').value;
+    document.getElementById('loading').style.display = 'block';
+
+    try {
+        const response = await fetch(`/api/locations/${locationId}/history?days=${days}`);
+        const data = await response.json();
+
+        renderTable(data.data);
+        renderTempChart(data.data);
+        renderPrecipChart(data.data);
+    } catch (error) {
+        console.error('Error loading history:', error);
+    } finally {
+        document.getElementById('loading').style.display = 'none';
+    }
+}
+
+function renderTable(records) {
+    const tbody = document.querySelector('#history-table tbody');
+
+    // Group by date
+    const byDate = {};
+    records.forEach(rec => {
+        if (!byDate[rec.date]) byDate[rec.date] = rec;
+    });
+
+    const dates = Object.keys(byDate).sort().reverse();
+
+    tbody.innerHTML = dates.map(date => {
+        const rec = byDate[date];
+        const d = new Date(date + 'T12:00:00');
+        const dateStr = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+        const snowClass = rec.snow_cm > 0 ? 'snow-highlight' : '';
+
+        return `
+            <tr class="${snowClass}">
+                <td>${dateStr}</td>
+                <td class="temp-high">${Math.round(rec.temp_high)}\u00b0${unit}</td>
+                <td class="temp-low">${Math.round(rec.temp_low)}\u00b0${unit}</td>
+                <td>${rec.snow_cm > 0 ? rec.snow_cm.toFixed(1) + ' cm' : '\u2014'}</td>
+                <td>${rec.rain_mm > 0 ? rec.rain_mm.toFixed(1) + ' mm' : '\u2014'}</td>
+                <td>${rec.provider}</td>
+            </tr>
+        `;
+    }).join('');
+}
+
+function renderTempChart(records) {
+    const canvas = document.getElementById('temp-chart');
+
+    const byDate = {};
+    records.forEach(rec => {
+        if (!byDate[rec.date]) byDate[rec.date] = rec;
+    });
+
+    const dates = Object.keys(byDate).sort();
+    const labels = dates.map(d => {
+        const date = new Date(d + 'T12:00:00');
+        return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    });
+
+    const highs = dates.map(d => byDate[d].temp_high);
+    const lows = dates.map(d => byDate[d].temp_low);
+
+    if (tempChart) tempChart.destroy();
+
+    tempChart = new Chart(canvas, {
+        type: 'line',
+        data: {
+            labels: labels,
+            datasets: [
+                {
+                    label: 'High',
+                    data: highs,
+                    borderColor: '#FF6B35',
+                    tension: 0.3,
+                    fill: false
+                },
+                {
+                    label: 'Low',
+                    data: lows,
+                    borderColor: '#4169E1',
+                    tension: 0.3,
+                    fill: false
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { position: 'bottom' } },
+            scales: {
+                y: { title: { display: true, text: `Temperature (\u00b0${unit})` } }
+            }
+        }
+    });
+}
+
+function renderPrecipChart(records) {
+    const canvas = document.getElementById('precip-chart');
+
+    const byDate = {};
+    records.forEach(rec => {
+        if (!byDate[rec.date]) byDate[rec.date] = rec;
+    });
+
+    const dates = Object.keys(byDate).sort();
+    const labels = dates.map(d => {
+        const date = new Date(d + 'T12:00:00');
+        return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    });
+
+    const snow = dates.map(d => byDate[d].snow_cm);
+    const rain = dates.map(d => byDate[d].rain_mm);
+
+    // Calculate cumulative snow
+    let cumSnow = 0;
+    const cumSnowData = snow.map(s => {
+        cumSnow += s;
+        return cumSnow;
+    });
+
+    if (precipChart) precipChart.destroy();
+
+    precipChart = new Chart(canvas, {
+        type: 'bar',
+        data: {
+            labels: labels,
+            datasets: [
+                {
+                    label: 'Snow (cm)',
+                    data: snow,
+                    backgroundColor: '#87CEEB',
+                    yAxisID: 'y'
+                },
+                {
+                    label: 'Cumulative Snow (cm)',
+                    data: cumSnowData,
+                    type: 'line',
+                    borderColor: '#4169E1',
+                    backgroundColor: 'transparent',
+                    yAxisID: 'y',
+                    tension: 0.3
+                },
+                {
+                    label: 'Rain (mm)',
+                    data: rain,
+                    backgroundColor: '#4A90D9',
+                    yAxisID: 'y1'
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { position: 'bottom' } },
+            scales: {
+                y: {
+                    type: 'linear',
+                    position: 'left',
+                    title: { display: true, text: 'Snow (cm)' }
+                },
+                y1: {
+                    type: 'linear',
+                    position: 'right',
+                    title: { display: true, text: 'Rain (mm)' },
+                    grid: { drawOnChartArea: false }
+                }
+            }
+        }
+    });
+}
+
+document.addEventListener('DOMContentLoaded', loadHistory);
+</script>
+{{else}}
+<article>
+    <p>No locations configured. Add one using the CLI.</p>
+</article>
+{{end}}
+{{end}}
