@@ -1,5 +1,5 @@
 # Binary
-weather
+/weather
 
 # Environment (contains secrets)
 .env
