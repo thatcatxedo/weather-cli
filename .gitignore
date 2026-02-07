@@ -1,0 +1,12 @@
+# Binary
+weather
+
+# Environment (contains secrets)
+.env
+
+# Database
+*.db
+
+# IDE
+.idea/
+.vscode/
