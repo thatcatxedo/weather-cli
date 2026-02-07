@@ -358,55 +358,254 @@ date,location,provider,data_type,temp_high,temp_low,temp_mean,precip_mm,rain_mm,
 
 ---
 
-## Implementation Priority
+## Phase 5: Web UI
 
-| Order | Item | Effort | Value | Notes |
-|-------|------|--------|-------|-------|
-| 1 | 3.1 Extended forecast (16-day) | Small | Quick win | One-line default change + flag |
-| 2 | 1.1 `history fetch` command | Medium | High | Foundation for everything else |
-| 3 | 1.2 Seasonal summaries | Medium | High | Immediate payoff once data exists |
-| 4 | 2.1 Compute normals | Medium | High | Requires Phase 1 data |
-| 5 | 2.2 Departure-from-normal display | Small | High | Integrates into existing output |
-| 6 | 4.3 Sparklines in `show` | Small | Medium | No new dependency, quick add |
-| 7 | 4.1 ASCII temperature charts | Medium | Medium | New dependency (asciigraph) |
-| 8 | 4.2 Snow/precip bar charts | Medium | Medium | Builds on 4.1 |
-| 9 | 1.3 Year-over-year comparison | Medium | Medium | Needs multiple seasons of data |
-| 10 | 3.2 Ensemble / confidence | Large | Medium | New API + new table + display |
-| 11 | 3.3 Storm tracking | Medium | Medium | Nice-to-have, builds on 3.2 |
-| 12 | 4.4 Data export (CSV/JSON) | Small | Medium | Zero deps, enables external analysis |
-| 13 | 2.3 `normals show` command | Small | Low | Display-only, quick once 2.1 exists |
+Add a browser-based dashboard via `weather serve` subcommand. The web server
+runs alongside the CLI — both share the same SQLite database and internal
+packages.
+
+### 5.1 — `weather serve` command
+
+Start a local HTTP server that serves a web dashboard.
+
+```
+weather serve
+weather serve --port 3000
+weather serve --port 8080 --open   # opens browser automatically
+```
+
+**What to build:**
+- New `internal/cli/serve.go` — Cobra command that starts the web server
+- New `internal/web/` package — HTTP handlers, templates, static assets
+- `--port` flag (default: 8080)
+- `--open` flag to auto-launch browser
+- Graceful shutdown on SIGINT/SIGTERM
+
+**Architecture:**
+```
+cmd/weather/main.go
+    └── cli.NewServeCmd()
+            └── web.StartServer(dbPath, port)
+                    ├── internal/storage (shared with CLI)
+                    ├── internal/analysis (shared with CLI)
+                    └── internal/web/
+                            ├── server.go      # HTTP server setup
+                            ├── handlers.go    # route handlers
+                            ├── templates/     # HTML templates
+                            └── static/        # CSS, JS, images
+```
+
+SQLite handles concurrent readers, so CLI commands (fetch, show) work while
+the server runs.
+
+### 5.2 — REST API endpoints
+
+JSON API for the frontend to consume. Reuses existing storage query methods.
+
+**Endpoints:**
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/locations` | List all tracked locations |
+| GET | `/api/locations/:id` | Single location details |
+| GET | `/api/locations/:id/forecast` | 16-day forecast |
+| GET | `/api/locations/:id/history?days=30` | Historical data |
+| GET | `/api/locations/:id/comparison?days=14` | Forecast vs actual |
+| GET | `/api/locations/:id/normals?month=2` | Climate normals for month |
+| GET | `/api/locations/:id/summary?season=2024-2025` | Season summary stats |
+
+**Response format:**
+```json
+{
+  "location": {"id": 1, "name": "Ophir CO", "lat": 37.8569, "lon": -107.8326},
+  "forecast": [
+    {
+      "date": "2025-02-07",
+      "provider": "openmeteo",
+      "temp_high_f": 38,
+      "temp_low_f": 12,
+      "snow_cm": 2.5,
+      "precip_prob": 60,
+      "description": "Light snow",
+      "normal_high_f": 32,
+      "normal_low_f": 8,
+      "departure_high": 6,
+      "departure_low": 4
+    }
+  ]
+}
+```
+
+**What to build:**
+- `internal/web/handlers.go` — handler functions for each endpoint
+- JSON marshaling with temperature conversion (C→F configurable)
+- Query parameter parsing for date ranges, seasons, etc.
+- Error responses with appropriate HTTP status codes
+
+### 5.3 — Dashboard views
+
+Server-rendered HTML pages with interactive charts.
+
+**Pages:**
+
+1. **Home / Dashboard** (`/`)
+   - Location selector dropdown
+   - Current conditions summary
+   - 7-day forecast cards with icons
+   - Sparkline trends for temp and snow
+   - Departure from normal indicators
+
+2. **Forecast Detail** (`/forecast`)
+   - 16-day forecast table (like CLI `show forecast --normals`)
+   - Temperature chart (high/low lines with normal bands)
+   - Precipitation bar chart
+   - Provider comparison toggle
+
+3. **History** (`/history`)
+   - Date range picker
+   - Historical data table
+   - Temperature trend chart
+   - Cumulative snow/precip chart
+
+4. **Season Summary** (`/season`)
+   - Season selector (e.g., 2024-2025)
+   - Stats cards: avg temps, total snow, extremes
+   - Monthly breakdown
+   - Comparison to normals
+
+5. **Forecast Accuracy** (`/accuracy`)
+   - Forecast vs actual comparison table
+   - Provider accuracy metrics (MAE, bias)
+   - Charts showing forecast error over time
+
+**What to build:**
+- HTML templates using Go `html/template`
+- CSS (minimal, maybe Pico CSS or similar classless framework)
+- Chart.js for interactive graphs
+- htmx or Alpine.js for dynamic updates without full page reloads
+
+### 5.4 — Frontend technology choices
+
+Keep it simple — no build step required.
+
+**Recommended stack:**
+- **Templates:** Go `html/template` (built-in, no deps)
+- **CSS:** [Pico CSS](https://picocss.com/) — classless, minimal, dark mode
+- **Charts:** [Chart.js](https://www.chartjs.org/) via CDN
+- **Interactivity:** [htmx](https://htmx.org/) — partial page updates, no JS framework
+- **Icons:** Weather icons via CDN or embedded SVG
+
+**Alternatives considered:**
+- Alpine.js — more JS-heavy, overkill for this
+- React/Vue — requires build tooling, too complex
+- Tailwind — requires build step
+
+**Static assets:**
+- Embed in binary using Go 1.16+ `embed` directive
+- Single binary deployment, no external files needed
+
+```go
+//go:embed static/* templates/*
+var content embed.FS
+```
+
+### 5.5 — Weather icons and theming
+
+Map WMO weather codes to visual icons.
+
+**Icon mapping:**
+| WMO Code | Condition | Icon |
+|----------|-----------|------|
+| 0 | Clear sky | ☀️ / 🌙 |
+| 1-3 | Partly cloudy | ⛅ |
+| 45, 48 | Fog | 🌫️ |
+| 51-55 | Drizzle | 🌧️ |
+| 61-65 | Rain | 🌧️ |
+| 71-75 | Snow | 🌨️ |
+| 80-82 | Rain showers | 🌦️ |
+| 85-86 | Snow showers | 🌨️ |
+| 95-99 | Thunderstorm | ⛈️ |
+
+**Theming:**
+- Light/dark mode toggle (respects system preference)
+- Snow days highlighted in blue/cyan
+- Temperature color scale: blue (cold) → white (freezing) → orange (warm)
+- Departure from normal: red (above), blue (below)
 
 ---
 
-## New Dependencies to Evaluate
+## Implementation Priority
+
+| Order | Item | Status | Notes |
+|-------|------|--------|-------|
+| 1 | 3.1 Extended forecast (16-day) | DONE | Default bumped to 16, `--extended` flag added |
+| 2 | 1.1 `weather history` command | DONE | `history fetch/show` with `--start/--end/--season/--month`, chunked fetches |
+| 3 | 1.2 Seasonal summaries | DONE | `history summary` with avg/record temps, total snow/precip, snow days |
+| 4 | 2.1 Compute normals | DONE | `normals compute` — 15-day rolling window, records, sample years |
+| 5 | 2.2 Departure-from-normal display | DONE | `show --normals` — color-coded H/L departure per row |
+| 6 | 4.3 Sparklines in `show` | DONE | `show --spark` — Unicode sparklines for highs, lows, snow |
+| 7 | 4.1 ASCII temperature charts | DONE | `chart temps` — dual-series high/low line chart via asciigraph |
+| 8 | 4.2 Snow/precip bar charts | DONE | `chart snow` (daily + cumulative), `chart precip` (daily + breakdown) |
+| 9 | 1.3 Year-over-year comparison | TODO | Needs multiple seasons of data |
+| 10 | 3.2 Ensemble / confidence | TODO | New API + new table + display |
+| 11 | 3.3 Storm tracking | TODO | Nice-to-have, builds on 3.2 |
+| 12 | 4.4 Data export (CSV/JSON) | TODO | Zero deps, enables external analysis |
+| 13 | 2.3 `normals show` command | DONE | `normals show --month/--date` (built alongside 2.1) |
+| 14 | 5.1 `weather serve` command | TODO | HTTP server setup, Cobra command |
+| 15 | 5.2 REST API endpoints | TODO | JSON API for locations, forecast, history, normals |
+| 16 | 5.3 Dashboard views | TODO | HTML templates, Chart.js graphs |
+| 17 | 5.4 Static assets + embed | TODO | Pico CSS, htmx, embedded in binary |
+| 18 | 5.5 Weather icons + theming | TODO | WMO code icons, dark mode |
+
+---
+
+## Dependencies Added
 
 | Package | Purpose | Size |
 |---------|---------|------|
-| `github.com/guptarohit/asciigraph` | Line charts in terminal | Tiny, no transitive deps |
-| `github.com/schollz/progressbar/v3` | Progress bars for large fetches | Small |
+| `github.com/guptarohit/asciigraph` v0.7.3 | Line charts in terminal (chart command) | Tiny, no transitive deps |
 
-Both are optional — sparklines (4.3) can be done with zero dependencies using
-raw Unicode characters.
+Sparklines (4.3) use zero dependencies — raw Unicode block characters.
+
+**Planned for web UI (Phase 5):**
+| Package | Purpose | Size |
+|---------|---------|------|
+| `github.com/go-chi/chi/v5` | Lightweight HTTP router | Small, no deps |
+| (none - stdlib) | Go `net/http` + `html/template` | Built-in |
+
+External CDN (no Go deps):
+- Pico CSS — classless styling
+- Chart.js — interactive charts
+- htmx — dynamic updates
 
 ---
 
-## Files That Will Be Added or Modified
+## Files Added or Modified
 
-**New files:**
-- `internal/cli/history.go` — history command (fetch ranges, show, compare years)
-- `internal/cli/chart.go` — chart commands (temps, snow, precip)
-- `internal/cli/export.go` — data export (CSV, JSON)
-- `internal/analysis/summary.go` — seasonal/monthly aggregation logic
-- `internal/analysis/normals.go` — climate normal computation
+**New files (added):**
+- `internal/cli/history.go` — history fetch/show/summary commands
+- `internal/cli/chart.go` — chart temps/snow/precip commands
+- `internal/cli/normals.go` — normals compute/show commands
+- `internal/analysis/summary.go` — seasonal aggregation logic
+- `internal/analysis/normals.go` — climate normal computation (15-day rolling window)
+- `internal/analysis/sparkline.go` — Unicode sparkline renderer
 
 **Modified files:**
-- `internal/storage/sqlite.go` — new table (`climate_normals`), new query
-  methods (`GetHistoryRange`, `GetNormals`, `SaveNormals`)
-- `internal/storage/models.go` — new model structs (`ClimateNormal`,
-  `SeasonSummary`)
-- `internal/providers/openmeteo.go` — ensemble API method (Phase 3.2)
-- `internal/providers/provider.go` — ensemble data struct (Phase 3.2)
-- `internal/cli/show.go` — normals overlay, sparklines
-- `internal/cli/fetch.go` — bump default forecast days, add `--extended`
-- `cmd/weather/main.go` — register new commands (`history`, `chart`, `normals`, `export`)
-- `go.mod` / `go.sum` — new dependencies if charting library added
+- `internal/storage/sqlite.go` — `climate_normals` table, `GetHistoryRange`,
+  `HasHistoryData`, `GetNormal`, `GetNormalsRange`, `SaveNormals`,
+  `GetAllHistoryForNormals`
+- `internal/storage/models.go` — `ClimateNormal` struct
+- `internal/cli/show.go` — `--normals` and `--spark` flags, normals-aware table
+- `internal/cli/fetch.go` — default forecast days bumped to 16, `--extended` flag
+- `cmd/weather/main.go` — registered `history`, `normals`, `chart` commands
+- `go.mod` / `go.sum` — added `github.com/guptarohit/asciigraph` v0.7.3
+
+**Remaining (for future items):**
+- `internal/cli/export.go` — data export (CSV, JSON) — item 4.4
+- `internal/cli/serve.go` — web server command — item 5.1
+- `internal/web/server.go` — HTTP server setup, router — item 5.1
+- `internal/web/handlers.go` — REST API handlers — item 5.2
+- `internal/web/templates/*.html` — dashboard HTML templates — item 5.3
+- `internal/web/static/` — CSS, JS, icons (embedded) — item 5.4
+- `internal/providers/openmeteo.go` — ensemble API method — item 3.2
+- `internal/providers/provider.go` — ensemble data struct — item 3.2
