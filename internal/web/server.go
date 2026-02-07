@@ -59,6 +59,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/forecast", s.handleForecastPage)
 	s.mux.HandleFunc("/history", s.handleHistoryPage)
 	s.mux.HandleFunc("/season", s.handleSeasonPage)
+	s.mux.HandleFunc("/charts", s.handleChartsPage)
 
 	// API endpoints
 	s.mux.HandleFunc("/api/locations", s.handleAPILocations)

@@ -1,0 +1,581 @@
+{{template "base" .}}
+
+{{define "content"}}
+<h1>Time Series Analysis</h1>
+
+{{if .Locations}}
+<div class="grid">
+    <div>
+        <label for="location-select">Location:</label>
+        <select id="location-select" onchange="loadData()">
+            {{range .Locations}}
+            <option value="{{.ID}}">{{.Name}}</option>
+            {{end}}
+        </select>
+    </div>
+    <div>
+        <label for="chart-type">Chart Type:</label>
+        <select id="chart-type" onchange="loadData()">
+            <option value="temperature">Temperature Trends</option>
+            <option value="forecast-vs-actual">Forecast vs Actual</option>
+            <option value="year-comparison">Year-over-Year</option>
+            <option value="precipitation">Precipitation</option>
+        </select>
+    </div>
+</div>
+
+<div class="grid">
+    <div>
+        <label for="start-date">Start Date:</label>
+        <input type="date" id="start-date" onchange="loadData()">
+    </div>
+    <div>
+        <label for="end-date">End Date:</label>
+        <input type="date" id="end-date" onchange="loadData()">
+    </div>
+    <div>
+        <label for="compare-years">Compare Years (for year-over-year):</label>
+        <select id="compare-years" multiple size="4" onchange="loadData()">
+            <option value="2026" selected>2026</option>
+            <option value="2025" selected>2025</option>
+            <option value="2024">2024</option>
+            <option value="2023">2023</option>
+            <option value="2022">2022</option>
+        </select>
+    </div>
+</div>
+
+<div id="loading">
+    <p aria-busy="true">Loading chart data...</p>
+</div>
+
+<div id="content">
+    <section id="main-chart-section">
+        <div style="position: relative; height: 400px; margin: 1rem 0;">
+            <canvas id="main-chart"></canvas>
+        </div>
+        <small>Scroll to zoom, drag to pan. Double-click to reset zoom.</small>
+    </section>
+
+    <section id="stats-section" style="margin-top: 2rem;">
+        <h3>Statistics</h3>
+        <div id="stats-display" class="stats-grid"></div>
+    </section>
+</div>
+
+<!-- Additional Chart.js plugins for time series -->
+<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2/dist/chartjs-plugin-zoom.min.js"></script>
+
+<script>
+const unit = '{{.Unit}}';
+let mainChart = null;
+
+// Set default date range (last 30 days to next 16 days)
+document.addEventListener('DOMContentLoaded', () => {
+    const today = new Date();
+    const start = new Date(today);
+    start.setDate(start.getDate() - 30);
+    const end = new Date(today);
+    end.setDate(end.getDate() + 16);
+
+    document.getElementById('start-date').value = start.toISOString().split('T')[0];
+    document.getElementById('end-date').value = end.toISOString().split('T')[0];
+
+    loadData();
+});
+
+async function loadData() {
+    const locationId = document.getElementById('location-select').value;
+    const chartType = document.getElementById('chart-type').value;
+    const startDate = document.getElementById('start-date').value;
+    const endDate = document.getElementById('end-date').value;
+
+    document.getElementById('loading').style.display = 'block';
+
+    try {
+        switch (chartType) {
+            case 'temperature':
+                await loadTemperatureChart(locationId, startDate, endDate);
+                break;
+            case 'forecast-vs-actual':
+                await loadForecastVsActualChart(locationId, startDate, endDate);
+                break;
+            case 'year-comparison':
+                await loadYearComparisonChart(locationId);
+                break;
+            case 'precipitation':
+                await loadPrecipitationChart(locationId, startDate, endDate);
+                break;
+        }
+    } catch (error) {
+        console.error('Error loading chart:', error);
+    } finally {
+        document.getElementById('loading').style.display = 'none';
+    }
+}
+
+async function loadTemperatureChart(locationId, startDate, endDate) {
+    // Fetch both history and forecast
+    const [historyRes, forecastRes, normalsRes] = await Promise.all([
+        fetch(`/api/locations/${locationId}/history?start=${startDate}&end=${endDate}`),
+        fetch(`/api/locations/${locationId}/forecast?days=16`),
+        fetch(`/api/locations/${locationId}/normals`)
+    ]);
+
+    const history = await historyRes.json();
+    const forecast = await forecastRes.json();
+    const normals = await normalsRes.json();
+
+    // Combine and deduplicate by date
+    const allData = {};
+
+    history.data.forEach(rec => {
+        if (!allData[rec.date]) allData[rec.date] = { actual: rec };
+        else allData[rec.date].actual = rec;
+    });
+
+    forecast.data.forEach(rec => {
+        if (!allData[rec.date]) allData[rec.date] = { forecast: rec };
+        else allData[rec.date].forecast = rec;
+    });
+
+    // Build normal lookup by date
+    const normalByDate = {};
+    normals.data.forEach(n => {
+        const year = new Date().getFullYear();
+        const date = new Date(year, 0, n.day_of_year);
+        normalByDate[date.toISOString().split('T')[0]] = n;
+    });
+
+    const dates = Object.keys(allData).sort();
+    const labels = dates.map(d => new Date(d));
+
+    const actualHighs = dates.map(d => allData[d].actual?.temp_high ?? null);
+    const actualLows = dates.map(d => allData[d].actual?.temp_low ?? null);
+    const forecastHighs = dates.map(d => allData[d].forecast?.temp_high ?? null);
+    const forecastLows = dates.map(d => allData[d].forecast?.temp_low ?? null);
+    const normalHighs = dates.map(d => normalByDate[d]?.avg_high ?? null);
+    const normalLows = dates.map(d => normalByDate[d]?.avg_low ?? null);
+
+    renderChart({
+        labels,
+        datasets: [
+            {
+                label: 'Actual High',
+                data: actualHighs,
+                borderColor: '#FF6B35',
+                backgroundColor: 'rgba(255, 107, 53, 0.1)',
+                tension: 0.3,
+                spanGaps: true
+            },
+            {
+                label: 'Actual Low',
+                data: actualLows,
+                borderColor: '#4169E1',
+                backgroundColor: 'rgba(65, 105, 225, 0.1)',
+                tension: 0.3,
+                spanGaps: true
+            },
+            {
+                label: 'Forecast High',
+                data: forecastHighs,
+                borderColor: '#FF6B35',
+                borderDash: [5, 5],
+                tension: 0.3,
+                spanGaps: true,
+                pointStyle: 'triangle'
+            },
+            {
+                label: 'Forecast Low',
+                data: forecastLows,
+                borderColor: '#4169E1',
+                borderDash: [5, 5],
+                tension: 0.3,
+                spanGaps: true,
+                pointStyle: 'triangle'
+            },
+            {
+                label: 'Normal High',
+                data: normalHighs,
+                borderColor: 'rgba(255, 107, 53, 0.3)',
+                borderWidth: 1,
+                tension: 0.3,
+                pointRadius: 0,
+                spanGaps: true
+            },
+            {
+                label: 'Normal Low',
+                data: normalLows,
+                borderColor: 'rgba(65, 105, 225, 0.3)',
+                borderWidth: 1,
+                tension: 0.3,
+                pointRadius: 0,
+                spanGaps: true
+            }
+        ]
+    }, `Temperature (\u00b0${unit})`);
+
+    // Stats
+    const actualData = history.data;
+    if (actualData.length > 0) {
+        const avgHigh = actualData.reduce((sum, r) => sum + r.temp_high, 0) / actualData.length;
+        const avgLow = actualData.reduce((sum, r) => sum + r.temp_low, 0) / actualData.length;
+        const maxHigh = Math.max(...actualData.map(r => r.temp_high));
+        const minLow = Math.min(...actualData.map(r => r.temp_low));
+
+        document.getElementById('stats-display').innerHTML = `
+            <article class="stat-card">
+                <div class="stat-value">${avgHigh.toFixed(1)}\u00b0</div>
+                <div class="stat-label">Avg High</div>
+            </article>
+            <article class="stat-card">
+                <div class="stat-value">${avgLow.toFixed(1)}\u00b0</div>
+                <div class="stat-label">Avg Low</div>
+            </article>
+            <article class="stat-card">
+                <div class="stat-value temp-high">${maxHigh.toFixed(0)}\u00b0</div>
+                <div class="stat-label">Max High</div>
+            </article>
+            <article class="stat-card">
+                <div class="stat-value temp-low">${minLow.toFixed(0)}\u00b0</div>
+                <div class="stat-label">Min Low</div>
+            </article>
+        `;
+    }
+}
+
+async function loadForecastVsActualChart(locationId, startDate, endDate) {
+    // For this we need dates where we have both forecast and actual
+    const [historyRes, forecastRes] = await Promise.all([
+        fetch(`/api/locations/${locationId}/history?start=${startDate}&end=${endDate}`),
+        fetch(`/api/locations/${locationId}/forecast?days=16`)
+    ]);
+
+    const history = await historyRes.json();
+    const forecast = await forecastRes.json();
+
+    // Build lookup
+    const actualByDate = {};
+    history.data.forEach(rec => {
+        if (!actualByDate[rec.date]) actualByDate[rec.date] = rec;
+    });
+
+    const forecastByDate = {};
+    forecast.data.forEach(rec => {
+        if (!forecastByDate[rec.date]) forecastByDate[rec.date] = rec;
+    });
+
+    // Find dates with both
+    const dates = Object.keys(actualByDate).filter(d => forecastByDate[d]).sort();
+
+    const labels = dates.map(d => new Date(d));
+    const actualHighs = dates.map(d => actualByDate[d].temp_high);
+    const forecastHighs = dates.map(d => forecastByDate[d].temp_high);
+    const errors = dates.map(d => forecastByDate[d].temp_high - actualByDate[d].temp_high);
+
+    renderChart({
+        labels,
+        datasets: [
+            {
+                label: 'Actual High',
+                data: actualHighs,
+                borderColor: '#4CAF50',
+                backgroundColor: 'rgba(76, 175, 80, 0.1)',
+                tension: 0.3
+            },
+            {
+                label: 'Forecast High',
+                data: forecastHighs,
+                borderColor: '#FF9800',
+                backgroundColor: 'rgba(255, 152, 0, 0.1)',
+                tension: 0.3
+            },
+            {
+                label: 'Error (F-A)',
+                data: errors,
+                type: 'bar',
+                backgroundColor: errors.map(e => e > 0 ? 'rgba(255, 107, 53, 0.5)' : 'rgba(65, 105, 225, 0.5)'),
+                yAxisID: 'y1'
+            }
+        ]
+    }, `Forecast vs Actual (\u00b0${unit})`, {
+        y1: {
+            type: 'linear',
+            position: 'right',
+            title: { display: true, text: 'Error' },
+            grid: { drawOnChartArea: false }
+        }
+    });
+
+    // Stats
+    if (errors.length > 0) {
+        const mae = errors.reduce((sum, e) => sum + Math.abs(e), 0) / errors.length;
+        const bias = errors.reduce((sum, e) => sum + e, 0) / errors.length;
+        const rmse = Math.sqrt(errors.reduce((sum, e) => sum + e*e, 0) / errors.length);
+
+        document.getElementById('stats-display').innerHTML = `
+            <article class="stat-card">
+                <div class="stat-value">${mae.toFixed(1)}\u00b0</div>
+                <div class="stat-label">Mean Abs Error</div>
+            </article>
+            <article class="stat-card">
+                <div class="stat-value">${bias > 0 ? '+' : ''}${bias.toFixed(1)}\u00b0</div>
+                <div class="stat-label">Bias (+ = warm)</div>
+            </article>
+            <article class="stat-card">
+                <div class="stat-value">${rmse.toFixed(1)}\u00b0</div>
+                <div class="stat-label">RMSE</div>
+            </article>
+            <article class="stat-card">
+                <div class="stat-value">${errors.length}</div>
+                <div class="stat-label">Days Compared</div>
+            </article>
+        `;
+    }
+}
+
+async function loadYearComparisonChart(locationId) {
+    const yearsSelect = document.getElementById('compare-years');
+    const selectedYears = Array.from(yearsSelect.selectedOptions).map(o => parseInt(o.value));
+
+    if (selectedYears.length === 0) {
+        alert('Select at least one year to compare');
+        return;
+    }
+
+    // Get current month range
+    const now = new Date();
+    const month = now.getMonth();
+    const startDay = 1;
+    const endDay = new Date(now.getFullYear(), month + 1, 0).getDate();
+
+    const datasets = [];
+    const colors = ['#FF6B35', '#4169E1', '#4CAF50', '#9C27B0', '#FF9800'];
+
+    for (let i = 0; i < selectedYears.length; i++) {
+        const year = selectedYears[i];
+        const start = `${year}-${String(month + 1).padStart(2, '0')}-01`;
+        const end = `${year}-${String(month + 1).padStart(2, '0')}-${endDay}`;
+
+        try {
+            const res = await fetch(`/api/locations/${locationId}/history?start=${start}&end=${end}`);
+            const data = await res.json();
+
+            // Normalize dates to day-of-month for comparison
+            const byDay = {};
+            data.data.forEach(rec => {
+                const day = parseInt(rec.date.split('-')[2]);
+                if (!byDay[day]) byDay[day] = rec;
+            });
+
+            const days = Array.from({length: endDay}, (_, i) => i + 1);
+            const highs = days.map(d => byDay[d]?.temp_high ?? null);
+
+            datasets.push({
+                label: `${year} High`,
+                data: highs,
+                borderColor: colors[i % colors.length],
+                tension: 0.3,
+                spanGaps: true
+            });
+        } catch (e) {
+            console.error(`Error loading ${year}:`, e);
+        }
+    }
+
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const labels = Array.from({length: endDay}, (_, i) => `${monthNames[month]} ${i + 1}`);
+
+    if (mainChart) mainChart.destroy();
+
+    mainChart = new Chart(document.getElementById('main-chart'), {
+        type: 'line',
+        data: { labels, datasets },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { position: 'bottom' },
+                zoom: {
+                    zoom: {
+                        wheel: { enabled: true },
+                        pinch: { enabled: true },
+                        mode: 'x'
+                    },
+                    pan: {
+                        enabled: true,
+                        mode: 'x'
+                    }
+                }
+            },
+            scales: {
+                y: { title: { display: true, text: `Temperature (\u00b0${unit})` } }
+            }
+        }
+    });
+
+    document.getElementById('stats-display').innerHTML = `
+        <article class="stat-card">
+            <div class="stat-value">${monthNames[month]}</div>
+            <div class="stat-label">Comparing month</div>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value">${selectedYears.length}</div>
+            <div class="stat-label">Years</div>
+        </article>
+    `;
+}
+
+async function loadPrecipitationChart(locationId, startDate, endDate) {
+    const res = await fetch(`/api/locations/${locationId}/history?start=${startDate}&end=${endDate}`);
+    const data = await res.json();
+
+    const byDate = {};
+    data.data.forEach(rec => {
+        if (!byDate[rec.date]) byDate[rec.date] = rec;
+    });
+
+    const dates = Object.keys(byDate).sort();
+    const labels = dates.map(d => new Date(d));
+    const snow = dates.map(d => byDate[d].snow_cm);
+    const rain = dates.map(d => byDate[d].rain_mm);
+
+    // Cumulative
+    let cumSnow = 0, cumRain = 0;
+    const cumSnowData = snow.map(s => { cumSnow += s; return cumSnow; });
+    const cumRainData = rain.map(r => { cumRain += r; return cumRain; });
+
+    renderChart({
+        labels,
+        datasets: [
+            {
+                label: 'Daily Snow (cm)',
+                data: snow,
+                type: 'bar',
+                backgroundColor: '#87CEEB',
+                yAxisID: 'y'
+            },
+            {
+                label: 'Cumulative Snow (cm)',
+                data: cumSnowData,
+                borderColor: '#4169E1',
+                backgroundColor: 'transparent',
+                tension: 0.3,
+                yAxisID: 'y'
+            },
+            {
+                label: 'Daily Rain (mm)',
+                data: rain,
+                type: 'bar',
+                backgroundColor: '#4A90D9',
+                yAxisID: 'y1'
+            },
+            {
+                label: 'Cumulative Rain (mm)',
+                data: cumRainData,
+                borderColor: '#1565C0',
+                backgroundColor: 'transparent',
+                tension: 0.3,
+                yAxisID: 'y1'
+            }
+        ]
+    }, 'Precipitation', {
+        y1: {
+            type: 'linear',
+            position: 'right',
+            title: { display: true, text: 'Rain (mm)' },
+            grid: { drawOnChartArea: false }
+        }
+    });
+
+    const totalSnow = snow.reduce((a, b) => a + b, 0);
+    const totalRain = rain.reduce((a, b) => a + b, 0);
+    const snowDays = snow.filter(s => s > 0).length;
+
+    document.getElementById('stats-display').innerHTML = `
+        <article class="stat-card">
+            <div class="stat-value">${totalSnow.toFixed(1)} cm</div>
+            <div class="stat-label">Total Snow</div>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value">${snowDays}</div>
+            <div class="stat-label">Snow Days</div>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value">${totalRain.toFixed(1)} mm</div>
+            <div class="stat-label">Total Rain</div>
+        </article>
+        <article class="stat-card">
+            <div class="stat-value">${(totalSnow / 2.54).toFixed(1)} in</div>
+            <div class="stat-label">Snow (inches)</div>
+        </article>
+    `;
+}
+
+function renderChart(data, yAxisLabel, extraScales = {}) {
+    if (mainChart) mainChart.destroy();
+
+    mainChart = new Chart(document.getElementById('main-chart'), {
+        type: 'line',
+        data: data,
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: {
+                mode: 'index',
+                intersect: false
+            },
+            plugins: {
+                legend: { position: 'bottom' },
+                tooltip: {
+                    callbacks: {
+                        title: (items) => {
+                            const date = new Date(items[0].parsed.x);
+                            return date.toLocaleDateString('en-US', {
+                                weekday: 'short',
+                                month: 'short',
+                                day: 'numeric',
+                                year: 'numeric'
+                            });
+                        }
+                    }
+                },
+                zoom: {
+                    zoom: {
+                        wheel: { enabled: true },
+                        pinch: { enabled: true },
+                        mode: 'x'
+                    },
+                    pan: {
+                        enabled: true,
+                        mode: 'x'
+                    }
+                }
+            },
+            scales: {
+                x: {
+                    type: 'time',
+                    time: {
+                        unit: 'day',
+                        displayFormats: {
+                            day: 'MMM d'
+                        }
+                    },
+                    title: { display: true, text: 'Date' }
+                },
+                y: {
+                    title: { display: true, text: yAxisLabel }
+                },
+                ...extraScales
+            }
+        }
+    });
+}
+</script>
+{{else}}
+<article>
+    <p>No locations configured. Add one using the CLI.</p>
+</article>
+{{end}}
+{{end}}

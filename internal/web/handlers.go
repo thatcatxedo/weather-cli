@@ -461,6 +461,25 @@ func (s *Server) handleSeasonPage(w http.ResponseWriter, r *http.Request) {
 	s.templates.ExecuteTemplate(w, "season.html", data)
 }
 
+// handleChartsPage renders the time series charts page
+func (s *Server) handleChartsPage(w http.ResponseWriter, r *http.Request) {
+	locations, _ := s.db.GetAllLocations()
+
+	unit := "C"
+	if s.fahrenheit {
+		unit = "F"
+	}
+
+	data := PageData{
+		Title:      "Time Series Analysis",
+		Locations:  locations,
+		Fahrenheit: s.fahrenheit,
+		Unit:       unit,
+	}
+
+	s.templates.ExecuteTemplate(w, "charts.html", data)
+}
+
 // handleAPINormals returns climate normals for a location
 func (s *Server) handleAPINormals(w http.ResponseWriter, r *http.Request, locationID int64) {
 	// Default to full year
