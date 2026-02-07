@@ -50,6 +50,7 @@ mountain locations like Ophir, CO.`,
 	rootCmd.AddCommand(cli.NewLocationsCmd(&dbPath))
 	rootCmd.AddCommand(cli.NewHistoryCmd(&latitude, &longitude, &locName, &dbPath, &fahrenheit))
 	rootCmd.AddCommand(cli.NewNormalsCmd(&latitude, &longitude, &locName, &dbPath, &fahrenheit))
+	rootCmd.AddCommand(cli.NewChartCmd(&latitude, &longitude, &locName, &dbPath, &fahrenheit))
 
 	if err := rootCmd.Execute(); err != nil {
 		color.Red("Error: %v", err)

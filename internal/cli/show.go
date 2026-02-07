@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
+	"github.com/thatcatxedo/weather-cli/internal/analysis"
 	"github.com/thatcatxedo/weather-cli/internal/storage"
 )
 
@@ -15,6 +17,8 @@ func NewShowCmd(lat, lon *float64, name, dbPath *string, fahrenheit *bool) *cobr
 	var days int
 	var date string
 	var locationName string
+	var showNormals bool
+	var showSpark bool
 
 	cmd := &cobra.Command{
 		Use:   "show [forecast|history]",
@@ -41,21 +45,23 @@ func NewShowCmd(lat, lon *float64, name, dbPath *string, fahrenheit *bool) *cobr
 				if loc == nil {
 					return fmt.Errorf("location not found: %s", locationName)
 				}
-				return runShow(loc.Latitude, loc.Longitude, loc.Name, *dbPath, *fahrenheit, mode, days, date)
+				return runShow(loc.Latitude, loc.Longitude, loc.Name, *dbPath, *fahrenheit, mode, days, date, showNormals, showSpark)
 			}
 
-			return runShow(*lat, *lon, *name, *dbPath, *fahrenheit, mode, days, date)
+			return runShow(*lat, *lon, *name, *dbPath, *fahrenheit, mode, days, date, showNormals, showSpark)
 		},
 	}
 
 	cmd.Flags().IntVarP(&days, "days", "d", 16, "Number of days to show")
 	cmd.Flags().StringVar(&date, "date", "", "Specific date (YYYY-MM-DD)")
 	cmd.Flags().StringVarP(&locationName, "location", "l", "", "Location name to show")
+	cmd.Flags().BoolVar(&showNormals, "normals", false, "Show departure from climate normals")
+	cmd.Flags().BoolVar(&showSpark, "spark", false, "Show sparkline trend summary")
 
 	return cmd
 }
 
-func runShow(lat, lon float64, name, dbPath string, fahrenheit bool, mode string, days int, date string) error {
+func runShow(lat, lon float64, name, dbPath string, fahrenheit bool, mode string, days int, date string, showNormals bool, showSpark bool) error {
 	db, err := storage.NewDB(dbPath)
 	if err != nil {
 		return fmt.Errorf("failed to open database: %w", err)
@@ -74,15 +80,15 @@ func runShow(lat, lon float64, name, dbPath string, fahrenheit bool, mode string
 
 	switch mode {
 	case "forecast":
-		return showForecast(db, loc, days, fahrenheit)
+		return showForecast(db, loc, days, fahrenheit, showNormals, showSpark)
 	case "history":
-		return showHistory(db, loc, days, fahrenheit)
+		return showHistory(db, loc, days, fahrenheit, showNormals, showSpark)
 	default:
 		return fmt.Errorf("unknown mode: %s (use 'forecast' or 'history')", mode)
 	}
 }
 
-func showForecast(db *storage.DB, loc *storage.Location, days int, fahrenheit bool) error {
+func showForecast(db *storage.DB, loc *storage.Location, days int, fahrenheit bool, showNormals bool, showSpark bool) error {
 	records, err := db.GetForecast(loc.ID, days)
 	if err != nil {
 		return err
@@ -94,12 +100,22 @@ func showForecast(db *storage.DB, loc *storage.Location, days int, fahrenheit bo
 	}
 
 	printHeader(loc, "FORECAST", fahrenheit)
-	printWeatherTable(records, fahrenheit)
+
+	if showNormals {
+		normals := loadNormalsForRecords(db, loc.ID, records)
+		printWeatherTableWithNormals(records, normals, fahrenheit)
+	} else {
+		printWeatherTable(records, fahrenheit)
+	}
+
+	if showSpark {
+		printSparklines(records, fahrenheit)
+	}
 
 	return nil
 }
 
-func showHistory(db *storage.DB, loc *storage.Location, days int, fahrenheit bool) error {
+func showHistory(db *storage.DB, loc *storage.Location, days int, fahrenheit bool, showNormals bool, showSpark bool) error {
 	records, err := db.GetHistory(loc.ID, days)
 	if err != nil {
 		return err
@@ -111,7 +127,17 @@ func showHistory(db *storage.DB, loc *storage.Location, days int, fahrenheit boo
 	}
 
 	printHeader(loc, "HISTORY", fahrenheit)
-	printWeatherTable(records, fahrenheit)
+
+	if showNormals {
+		normals := loadNormalsForRecords(db, loc.ID, records)
+		printWeatherTableWithNormals(records, normals, fahrenheit)
+	} else {
+		printWeatherTable(records, fahrenheit)
+	}
+
+	if showSpark {
+		printSparklines(records, fahrenheit)
+	}
 
 	return nil
 }
@@ -170,7 +196,7 @@ func printHeader(loc *storage.Location, title string, fahrenheit bool) {
 		unit = "Fahrenheit"
 	}
 
-	line := strings.Repeat("═", 65)
+	line := strings.Repeat("═", 80)
 	color.Cyan(line)
 	color.Cyan("  %s - %s (%s)", loc.Name, title, unit)
 	color.Cyan(line)
@@ -231,6 +257,133 @@ func printWeatherTable(records []storage.DailyWeatherRecord, fahrenheit bool) {
 
 		rowColor.Printf("%-12s %-15s %6.0f%s %6.0f%s %8s %8s %6s\n",
 			displayDate, r.Provider, high, unit, low, unit, rainStr, snowStr, probStr)
+	}
+}
+
+func printWeatherTableWithNormals(records []storage.DailyWeatherRecord, normals map[int]*storage.ClimateNormal, fahrenheit bool) {
+	unit := "°C"
+	if fahrenheit {
+		unit = "°F"
+	}
+
+	hasNormals := len(normals) > 0
+
+	// Header
+	headerFmt := color.New(color.FgHiWhite).SprintfFunc()
+	if hasNormals {
+		fmt.Println(headerFmt("%-12s %-13s %7s %7s %8s %8s %6s  %s",
+			"Date", "Provider", "High", "Low", "Rain", "Snow", "Prob", "vs Normal"))
+		fmt.Println(strings.Repeat("─", 80))
+	} else {
+		fmt.Println(headerFmt("%-12s %-15s %7s %7s %8s %8s %6s",
+			"Date", "Provider", "High", "Low", "Rain", "Snow", "Prob"))
+		fmt.Println(strings.Repeat("─", 65))
+	}
+
+	currentDate := ""
+	for _, r := range records {
+		date, _ := time.Parse("2006-01-02", r.Date)
+		dateStr := date.Format("Mon Jan 2")
+
+		displayDate := dateStr
+		if r.Date == currentDate {
+			displayDate = ""
+		}
+		currentDate = r.Date
+
+		high, low := r.TempHigh, r.TempLow
+		if fahrenheit {
+			high, low = toF(high), toF(low)
+		}
+
+		rowColor := color.New(color.FgWhite)
+		if r.SnowCM > 0 {
+			rowColor = color.New(color.FgHiCyan)
+		}
+
+		rainStr := "—"
+		if r.RainMM > 0 {
+			rainStr = fmt.Sprintf("%.1fmm", r.RainMM)
+		}
+
+		snowStr := "—"
+		if r.SnowCM > 0 {
+			snowStr = fmt.Sprintf("%.1fcm", r.SnowCM)
+		}
+
+		probStr := "—"
+		if r.PrecipProbability > 0 {
+			probStr = fmt.Sprintf("%d%%", r.PrecipProbability)
+		}
+
+		// Base row
+		rowColor.Printf("%-12s %-13s %6.0f%s %6.0f%s %8s %8s %6s",
+			displayDate, r.Provider, high, unit, low, unit, rainStr, snowStr, probStr)
+
+		// Normals departure
+		if hasNormals {
+			doy := date.YearDay()
+			if n, ok := normals[doy]; ok {
+				nHigh, nLow := n.AvgHigh, n.AvgLow
+				if fahrenheit {
+					nHigh, nLow = toF(nHigh), toF(nLow)
+				}
+				highDep := high - nHigh
+				lowDep := low - nLow
+
+				depColor := color.New(color.FgWhite)
+				if highDep > 5 || lowDep > 5 {
+					depColor = color.New(color.FgRed) // warm anomaly
+				} else if highDep < -5 || lowDep < -5 {
+					depColor = color.New(color.FgHiBlue) // cold anomaly
+				} else if highDep > -2 && highDep < 2 && lowDep > -2 && lowDep < 2 {
+					depColor = color.New(color.FgGreen) // near normal
+				}
+
+				depColor.Printf("  H%+.0f L%+.0f", highDep, lowDep)
+			}
+		}
+		fmt.Println()
+	}
+}
+
+// loadNormalsForRecords loads climate normals for the days covered by the records
+func loadNormalsForRecords(db *storage.DB, locationID int64, records []storage.DailyWeatherRecord) map[int]*storage.ClimateNormal {
+	if len(records) == 0 {
+		return nil
+	}
+
+	// Find DOY range
+	minDOY, maxDOY := 366, 1
+	for _, r := range records {
+		date, err := time.Parse("2006-01-02", r.Date)
+		if err != nil {
+			continue
+		}
+		doy := date.YearDay()
+		if doy < minDOY {
+			minDOY = doy
+		}
+		if doy > maxDOY {
+			maxDOY = doy
+		}
+	}
+
+	normals, err := db.GetNormalsRange(locationID, minDOY, maxDOY)
+	if err != nil && err != sql.ErrNoRows {
+		return nil
+	}
+
+	return normals
+}
+
+func printSparklines(records []storage.DailyWeatherRecord, fahrenheit bool) {
+	sparks := analysis.ComputeSparklines(records, fahrenheit)
+	if len(sparks) > 0 {
+		fmt.Println()
+		for _, s := range sparks {
+			fmt.Println(s.Label)
+		}
 	}
 }
 
